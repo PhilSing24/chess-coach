@@ -16,9 +16,11 @@ if (!API_KEY) {
 }
 
 const LEVEL_GUIDE = {
-  1: 'The player is a beginner (~800 Elo). Explain in simple terms, focus on hanging pieces, basic checks/captures/threats, and one clear idea at a time.',
-  2: 'The player is a casual player (~1200 Elo). Mention tactics, simple plans, and piece activity. Keep it practical.',
-  3: 'The player is a club player (~1600 Elo). Discuss plans, pawn structure, and concrete tactical lines briefly.'
+  1: 'The player faces a ~1200 opponent. Keep explanations simple and practical: tactics, hanging pieces, basic plans.',
+  2: 'The player faces a ~1600 club-level opponent. Mention tactics, simple plans, and piece activity.',
+  3: 'The player faces a ~1900 opponent. Discuss plans, pawn structure, and concrete tactical ideas briefly.',
+  4: 'The player faces a ~2200 expert opponent. You can be more advanced: prophylaxis, long-term weaknesses, concrete lines.',
+  5: 'The player faces a ~2500 grandmaster-strength opponent. Assume a strong player; be precise and concrete.'
 };
 
 function buildSystemPrompt(level) {
@@ -51,7 +53,12 @@ function buildUserMessage(body) {
     lines.push(`The user (White) just played: ${lastPlayerMove}. The computer (Black) replied: ${lastComputerMove}.`);
     lines.push('Comment briefly on this move pair: assess the user\'s move and note any threat from the computer\'s reply. Do NOT suggest the user\'s next move.');
   } else if (mode === 'hint') {
-    lines.push('The user pressed "Help next move". It is White to move. Give the single best move for White in standard notation, then the rationale behind it in 2-3 sentences. Format: the move first, then why.');
+    if (body.suggestedMove) {
+      lines.push(`The user pressed "Help next move". It is White to move. The Stockfish engine recommends: ${body.suggestedMove}.`);
+      lines.push('Present this exact move to the user (do not substitute another move). Start by stating the move in notation AND plain words (e.g. "Nf3 — knight to f3"), then explain the rationale behind it in 2-3 sentences.');
+    } else {
+      lines.push('The user pressed "Help next move". It is White to move. Give the single best move for White in standard notation, then the rationale behind it in 2-3 sentences. Format: the move first, then why.');
+    }
   } else if (mode === 'gameover') {
     lines.push(`The game just ended: ${body.result}. Give a short, warm 2-3 sentence wrap-up with one lesson from the game.`);
   } else {

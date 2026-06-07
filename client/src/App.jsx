@@ -1,27 +1,37 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import Board from './components/Board.jsx';
 import EvalBar from './components/EvalBar.jsx';
 import CoachPanel from './components/CoachPanel.jsx';
-import { chooseMove, quickEval } from './engine/ai.js';
+import AnalysisPanel from './components/AnalysisPanel.jsx';
+import { engineMove, engineBest, engineEval, preloadEngine } from './engine/stockfish.js';
 
 const LEVELS = [
-  { id: 1, name: 'Beginner', elo: '~800' },
-  { id: 2, name: 'Casual', elo: '~1200' },
-  { id: 3, name: 'Club', elo: '~1600' }
+  { id: 1, name: 'Casual', elo: '~1200', skill: 2, movetime: 300 },
+  { id: 2, name: 'Club', elo: '~1600', skill: 6, movetime: 500 },
+  { id: 3, name: 'Strong', elo: '~1900', skill: 10, movetime: 700 },
+  { id: 4, name: 'Expert', elo: '~2200', skill: 14, movetime: 900 },
+  { id: 5, name: 'Grandmaster', elo: '~2500', skill: 20, movetime: 1200 }
 ];
+
+function uciToMove(uci) {
+  return { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci.slice(4, 5) || undefined };
+}
 
 export default function App() {
   const gameRef = useRef(new Chess());
   const [, forceRender] = useState(0);
   const rerender = () => forceRender((n) => n + 1);
 
-  const [level, setLevel] = useState(2);
+  const [level, setLevel] = useState(1);
   const [selected, setSelected] = useState(null);
   const [legalTargets, setLegalTargets] = useState([]);
   const [lastMove, setLastMove] = useState(null);
-  const [evalScore, setEvalScore] = useState(0);
+  const [evalScore, setEvalScore] = useState(0.2);
+  const [evalHistory, setEvalHistory] = useState([]);
+  const [tab, setTab] = useState('coach');
   const [thinking, setThinking] = useState(false); // computer is moving
+  const [engineReady, setEngineReady] = useState(false);
   const [coachBusy, setCoachBusy] = useState(false);
   const [messages, setMessages] = useState([
     {
@@ -33,6 +43,30 @@ export default function App() {
   const game = gameRef.current;
 
   const addMessage = (msg) => setMessages((prev) => [...prev, msg]);
+
+  const seedBaseline = useCallback(async (fen) => {
+    try {
+      const r = await engineEval(fen);
+      setEvalHistory([{ ply: 0, san: 'start', side: null, pawns: r.pawns }]);
+      setEvalScore(r.pawns);
+    } catch {
+      setEvalHistory([{ ply: 0, san: 'start', side: null, pawns: 0.2 }]);
+    }
+  }, []);
+
+  useEffect(() => {
+    preloadEngine()
+      .then(() => {
+        setEngineReady(true);
+        seedBaseline(gameRef.current.fen());
+      })
+      .catch(() =>
+        addMessage({
+          role: 'coach',
+          text: 'The Stockfish engine failed to load. Check that the files are in client/public/stockfish/ (see README).'
+        })
+      );
+  }, [seedBaseline]);
 
   const gameOverResult = (() => {
     if (!game.isGameOver()) return null;
@@ -71,23 +105,45 @@ export default function App() {
     callCoach({ mode: 'gameover', result: text });
   };
 
-  const computerReply = (playerSan) => {
-    setThinking(true);
-    // Let React paint before the (synchronous) search runs.
-    setTimeout(() => {
-      const result = chooseMove(game, level);
-      if (!result) {
+  // Evaluate the current position and append to the analysis series.
+  const recordEval = async (san, side) => {
+    const ply = game.history().length;
+    let pawns;
+    if (game.isCheckmate()) {
+      pawns = game.turn() === 'b' ? 99 : -99;
+    } else if (game.isGameOver()) {
+      pawns = 0;
+    } else {
+      try {
+        const r = await engineEval(game.fen());
+        pawns = r.pawns;
+      } catch {
+        pawns = null;
+      }
+    }
+    if (pawns !== null) {
+      setEvalHistory((prev) => [...prev.filter((h) => h.ply < ply), { ply, san, side, pawns }]);
+      setEvalScore(pawns);
+    }
+    return pawns;
+  };
+
+  const computerReply = async (playerSan) => {
+    try {
+      const cfg = LEVELS.find((l) => l.id === level) || LEVELS[0];
+      const r = await engineMove(game.fen(), cfg);
+      if (!r || !r.best) {
         setThinking(false);
         return;
       }
-      game.move(result.move);
-      setLastMove({ from: result.move.from, to: result.move.to });
-      setEvalScore(result.score);
-      setThinking(false);
+      const move = game.move(uciToMove(r.best));
+      setLastMove({ from: move.from, to: move.to });
       rerender();
 
-      const computerSan = result.move.san;
-      addMessage({ role: 'moves', text: `You: ${playerSan}   ·   Computer: ${computerSan}` });
+      addMessage({ role: 'moves', text: `You: ${playerSan}   ·   Computer: ${move.san}` });
+
+      const pawns = await recordEval(move.san, 'b');
+      setThinking(false);
 
       if (game.isGameOver()) {
         finishGame(game.isCheckmate() ? 'black' : 'draw');
@@ -95,11 +151,26 @@ export default function App() {
         callCoach({
           mode: 'comment',
           lastPlayerMove: playerSan,
-          lastComputerMove: computerSan,
-          evalScore: result.score
+          lastComputerMove: move.san,
+          evalScore: typeof pawns === 'number' ? pawns : undefined
         });
       }
-    }, 50);
+    } catch {
+      setThinking(false);
+      addMessage({ role: 'coach', text: 'The engine had a hiccup making its move. Try again or start a new game.' });
+    }
+  };
+
+  const afterPlayerMove = async (move) => {
+    setThinking(true);
+    await recordEval(move.san, 'w');
+    if (game.isGameOver()) {
+      setThinking(false);
+      addMessage({ role: 'moves', text: `You: ${move.san}` });
+      finishGame(game.isCheckmate() ? 'white' : 'draw');
+      return;
+    }
+    computerReply(move.san);
   };
 
   const onSquareClick = (square) => {
@@ -120,15 +191,8 @@ export default function App() {
       setSelected(null);
       setLegalTargets([]);
       setLastMove({ from: move.from, to: move.to });
-      setEvalScore(quickEval(game));
       rerender();
-
-      if (game.isGameOver()) {
-        addMessage({ role: 'moves', text: `You: ${move.san}` });
-        finishGame(game.isCheckmate() ? 'white' : 'draw');
-      } else {
-        computerReply(move.san);
-      }
+      afterPlayerMove(move);
       return;
     }
 
@@ -142,9 +206,12 @@ export default function App() {
     setSelected(null);
     setLegalTargets([]);
     setLastMove(null);
-    setEvalScore(0);
+    setEvalScore(0.2);
+    setEvalHistory([]);
+    setTab('coach');
     setMessages([{ role: 'coach', text: 'Fresh board. Good luck — make your first move!' }]);
     rerender();
+    if (engineReady) seedBaseline(gameRef.current.fen());
   };
 
   const undo = () => {
@@ -152,23 +219,65 @@ export default function App() {
     // Take back the computer's move and yours.
     game.undo();
     if (game.turn() !== 'w') game.undo();
+    const plies = game.history().length;
+    setEvalHistory((prev) => {
+      const kept = prev.filter((h) => h.ply <= plies);
+      const last = kept[kept.length - 1];
+      if (last) setEvalScore(last.pawns);
+      return kept;
+    });
     setSelected(null);
     setLegalTargets([]);
     setLastMove(null);
-    setEvalScore(quickEval(game));
     addMessage({ role: 'moves', text: 'Move taken back.' });
     rerender();
   };
+
+  const helpNextMove = async () => {
+    if (thinking || coachBusy || game.isGameOver() || game.turn() !== 'w') return;
+    addMessage({ role: 'user', text: 'Help me with my next move.' });
+    setCoachBusy(true);
+    try {
+      const r = await engineBest(game.fen());
+      if (r && r.best) {
+        const probe = new Chess(game.fen());
+        const san = probe.move(uciToMove(r.best)).san;
+        setCoachBusy(false);
+        await callCoach({ mode: 'hint', suggestedMove: san });
+        return;
+      }
+      setCoachBusy(false);
+      callCoach({ mode: 'hint' });
+    } catch {
+      setCoachBusy(false);
+      callCoach({ mode: 'hint' });
+    }
+  };
+
+  const evalState = (() => {
+    if (gameOverResult === 'white') return { text: 'You won the game', cls: 'ahead' };
+    if (gameOverResult === 'black') return { text: 'The computer won', cls: 'behind' };
+    if (gameOverResult === 'draw') return { text: 'Game drawn', cls: 'equal' };
+    const s = evalScore || 0;
+    if (s >= 50) return { text: 'You have a forced checkmate', cls: 'ahead' };
+    if (s <= -50) return { text: 'The computer has a forced checkmate', cls: 'behind' };
+    const fmt = Math.abs(s).toFixed(1);
+    if (s > 0.3) return { text: `You're ahead by ${fmt} pawns`, cls: 'ahead' };
+    if (s < -0.3) return { text: `Computer leads by ${fmt} pawns`, cls: 'behind' };
+    return { text: 'Even game', cls: 'equal' };
+  })();
 
   const status = gameOverResult
     ? gameOverResult === 'draw'
       ? 'Game over — draw'
       : `Checkmate — ${gameOverResult === 'white' ? 'you win!' : 'computer wins'}`
-    : thinking
-      ? 'Computer is thinking…'
-      : game.inCheck()
-        ? 'Your move — you are in check!'
-        : 'Your move';
+    : !engineReady
+      ? 'Loading engine…'
+      : thinking
+        ? 'Computer is thinking…'
+        : game.inCheck()
+          ? 'Your move — you are in check!'
+          : 'Your move';
 
   return (
     <div className="app">
@@ -192,6 +301,7 @@ export default function App() {
               thinking={thinking}
             />
           </div>
+          <div className={`eval-readout ${evalState.cls}`}>{evalState.text}</div>
           <div className="controls">
             <button className="btn btn-primary" onClick={newGame}>
               New game
@@ -213,18 +323,27 @@ export default function App() {
         </section>
 
         <aside className="right">
-          <CoachPanel
-            messages={messages}
-            busy={coachBusy}
-            onAsk={(q) => {
-              addMessage({ role: 'user', text: q });
-              callCoach({ mode: 'question', question: q });
-            }}
-            onHint={() => {
-              addMessage({ role: 'user', text: 'Help me with my next move.' });
-              callCoach({ mode: 'hint' });
-            }}
-          />
+          <div className="tabs">
+            <button className={`tab-btn ${tab === 'coach' ? 'active' : ''}`} onClick={() => setTab('coach')}>
+              Coach
+            </button>
+            <button className={`tab-btn ${tab === 'analysis' ? 'active' : ''}`} onClick={() => setTab('analysis')}>
+              Analysis
+            </button>
+          </div>
+          {tab === 'coach' ? (
+            <CoachPanel
+              messages={messages}
+              busy={coachBusy}
+              onAsk={(q) => {
+                addMessage({ role: 'user', text: q });
+                callCoach({ mode: 'question', question: q });
+              }}
+              onHint={helpNextMove}
+            />
+          ) : (
+            <AnalysisPanel history={evalHistory} />
+          )}
         </aside>
       </main>
     </div>
