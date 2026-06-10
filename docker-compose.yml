@@ -1,0 +1,10 @@
+services:
+  chess-coach:
+    build: .
+    image: chess-coach
+    ports:
+      - "3001:3001"
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-4-6}
+    restart: unless-stopped

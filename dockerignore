@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+client/public/stockfish
+.git
+.env
+server/.env
+docs
+*.md
+npm-debug.log

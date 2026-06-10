@@ -30,7 +30,22 @@ chess-coach/
 
 The browser never sees the API key: the client calls `/api/coach` on the local Node server, which forwards to the Anthropic API. The coach's entire personality lives in one system prompt in `server/server.js`.
 
-## Setup
+## Run with Docker (one command)
+
+The easiest way to run Chess Coach. **You need:** [Docker](https://docs.docker.com/get-docker/) installed and an [Anthropic API key](https://console.anthropic.com/settings/keys).
+
+```bash
+git clone <your-repo-url> chess-coach
+cd chess-coach
+echo "ANTHROPIC_API_KEY=sk-ant-your-key-here" > .env
+docker compose up --build
+```
+
+Then open **http://localhost:3001** — board, coach, engine, and analysis all served from the single container. The API key stays in your local `.env` (never baked into the image). Stop with `Ctrl+C`, or run detached with `docker compose up -d` and stop with `docker compose down`.
+
+Optional: change the coach model by adding `ANTHROPIC_MODEL=claude-haiku-4-5-20251001` to `.env`.
+
+## Setup (for development)
 
 Prerequisites: Node 20+ (via [nvm](https://github.com/nvm-sh/nvm)) and an [Anthropic API key](https://console.anthropic.com/settings/keys).
 

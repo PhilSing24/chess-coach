@@ -6,6 +6,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// In the Docker/production build, serve the compiled client from this same server.
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+import express_static from 'express';
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CLIENT_DIST = join(__dirname, 'public');
+app.use(express_static.static(CLIENT_DIST));
+
 const API_KEY = process.env.ANTHROPIC_API_KEY;
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
 const PORT = process.env.PORT || 3001;
@@ -100,6 +108,13 @@ app.post('/api/coach', async (req, res) => {
     console.error(e);
     res.status(500).json({ error: 'Coach unavailable (server error).' });
   }
+});
+
+// SPA fallback: any non-API route serves the client app.
+app.get(/^(?!\/api).*/, (req, res) => {
+  res.sendFile(join(CLIENT_DIST, 'index.html'), (err) => {
+    if (err) res.status(404).send('Client build not found.');
+  });
 });
 
 app.listen(PORT, () => console.log(`Coach server on http://localhost:${PORT} (model: ${MODEL})`));
